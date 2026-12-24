@@ -1,0 +1,134 @@
+#pragma kernel DetectPacking
+#pragma kernel Divergence
+#pragma kernel InitZero
+#pragma kernel InitFromCoarse
+#pragma kernel Relax
+#pragma kernel ClearHistogram
+#pragma kernel BuildHistogram
+#pragma kernel FinalizeRange
+#pragma kernel EncodeHeight
+#pragma only_renderers d3d11
+
+Texture2D<float4> _NormalMap;
+SamplerState sampler_NormalMap;
+Texture2D<float> _Coarse;
+SamplerState sampler_linear_clamp;
+Texture2D<float> _Input;
+Texture2D<float> _Divergence;
+RWTexture2D<float> _Output;
+int2 _Size;
+float4 _SourceSize;
+float _Lambda;
+float _Radius;
+RWStructuredBuffer<float> _Meta;
+RWStructuredBuffer<uint> _Histogram;
+groupshared uint tileHistogram[64];
+
+bool Outside(uint2 p){return p.x>=(uint)_Size.x||p.y>=(uint)_Size.y;}
+int2 Bound(int2 p){return clamp(p,int2(0,0),_Size-1);}
+float2 Gradient(float2 uv,float lod){
+ float2 pixel=.5/float2(_Size);
+ uv=clamp(uv,pixel,1-pixel); // prevent integrating across atlas outer borders
+ float4 packed=_NormalMap.SampleLevel(sampler_NormalMap,uv,lod);
+ // Unity's desktop normal packing supports RG/BC5 and AG/DXT5nm.
+ float x=(_Meta[0]>.5)?packed.a:packed.r;
+ float2 xy=float2(x,packed.g)*2-1;
+ float z=sqrt(saturate(1-dot(xy,xy)));
+ return clamp(-xy/max(z,.32),-1.8,1.8);
+}
+
+[numthreads(1,1,1)]
+void DetectPacking(uint3 id:SV_DispatchThreadID){
+ // R/G (RGB, BC5) and A/G (DXT5nm) are both used by KSP textures.
+ // Choose one X channel per texture, not their product. Some stock DDS
+ // textures duplicate X in both R and A, in which case multiplying is wrong.
+ float red=0,alpha=0;
+ [loop] for(int y=0;y<16;y++)[loop] for(int x=0;x<16;x++){
+  float2 uv=(float2(x,y)+.5)/16.0;
+  float4 c=_NormalMap.SampleLevel(sampler_NormalMap,uv,0);
+  red+=c.r;alpha+=c.a;
+ }
+ float rerr=abs(red/256-.5),aerr=abs(alpha/256-.5);
+ _Meta[0]=(aerr<rerr+.035)?1:0;
+ _Meta[1]=1;_Meta[2]=0;_Meta[3]=0;
+}
+[numthreads(8,8,1)]
+void Divergence(uint3 id:SV_DispatchThreadID){
+ if(Outside(id.xy))return;
+ float2 pixel=1.0/float2(_Size);
+ float2 uv=(float2(id.xy)+.5)*pixel;
+ float2 stride=_SourceSize.xy*pixel; // native texture pixels per grid cell
+ float lod=max(0,log2(max(stride.x,stride.y)));
+ // Discrete divergence of the prescribed slopes in source-pixel units.
+ float2 r=Gradient(uv+float2(pixel.x,0),lod);
+ float2 l=Gradient(uv-float2(pixel.x,0),lod);
+ float2 u=Gradient(uv+float2(0,pixel.y),lod);
+ float2 d=Gradient(uv-float2(0,pixel.y),lod);
+ _Output[id.xy]=.5*((r.x-l.x)*stride.x+(u.y-d.y)*stride.y);
+}
+
+[numthreads(8,8,1)]
+void InitZero(uint3 id:SV_DispatchThreadID){
+ if(Outside(id.xy))return;
+ _Output[id.xy]=0;
+}
+[numthreads(8,8,1)]
+void InitFromCoarse(uint3 id:SV_DispatchThreadID){
+ if(Outside(id.xy))return;
+ float2 uv=(float2(id.xy)+.5)/float2(_Size);
+ // All pyramid levels store heights in the native texture's pixel units.
+ _Output[id.xy]=_Coarse.SampleLevel(sampler_linear_clamp,uv,0);
+}
+[numthreads(8,8,1)]
+void Relax(uint3 id:SV_DispatchThreadID){
+ if(Outside(id.xy))return;
+ int2 p=int2(id.xy);
+ float s=_Input.Load(int3(Bound(p+int2(-1,0)),0))+_Input.Load(int3(Bound(p+int2(1,0)),0))
+        +_Input.Load(int3(Bound(p+int2(0,-1)),0))+_Input.Load(int3(Bound(p+int2(0,1)),0));
+ float old=_Input.Load(int3(p,0));
+ // Screened Poisson: (Laplacian - lambda)h = div(gradient).
+ float target=(s-_Divergence.Load(int3(p,0)))/(4+_Lambda);
+ _Output[id.xy]=lerp(old,target,.80);
+}
+[numthreads(64,1,1)]
+void ClearHistogram(uint3 id:SV_DispatchThreadID){
+ _Histogram[id.x]=0;
+}
+[numthreads(8,8,1)]
+void BuildHistogram(uint3 id:SV_DispatchThreadID,uint index:SV_GroupIndex){
+ tileHistogram[index]=0;
+ GroupMemoryBarrierWithGroupSync();
+ uint2 p=id.xy*2;
+ if(!Outside(p)){
+  float h=abs(_Input.Load(int3(p,0)));
+  if(h>.10){
+   uint bin=min(63u,(uint)(h*16));
+   InterlockedAdd(tileHistogram[bin],1);
+  }
+ }
+ GroupMemoryBarrierWithGroupSync();
+ uint n=tileHistogram[index];
+ if(n>0)InterlockedAdd(_Histogram[index],n);
+}
+[numthreads(1,1,1)]
+void FinalizeRange(uint3 id:SV_DispatchThreadID){
+ uint count=0;
+ [unroll]for(int j=0;j<64;j++)count+=_Histogram[j];
+ uint target=(uint)ceil(count*.90);
+ uint sum=0,bin=0;
+ [loop]for(uint i=0;i<64;i++){sum+=_Histogram[i];bin=i;if(sum>=target)break;}
+ // A quantile of active features avoids both overreaction to outliers
+ // and flat background overwhelming the estimate.
+ _Meta[1]=(count<8)?1.0:clamp((bin+.5)/16.0,.45,3.0);
+ _Meta[2]=count/max(1.0,ceil(_Size.x*.5)*ceil(_Size.y*.5));
+ _Meta[3]=count;
+}
+[numthreads(8,8,1)]
+void EncodeHeight(uint3 id:SV_DispatchThreadID){
+ if(Outside(id.xy))return;
+ float raw=_Input.Load(int3(id.xy,0));
+ float h=sign(raw)*max(0,abs(raw)-.045);
+ float range=max(.45,_Meta[1]);
+ // Smooth, monotonic compression with meaningful contrast on real stock textures.
+ _Output[id.xy]=.5+.47*h*rsqrt(h*h+range*range);
+}

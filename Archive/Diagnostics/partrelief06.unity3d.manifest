@@ -1,0 +1,25 @@
+ManifestFileVersion: 0
+UnityVersion: 6000.7.1f1
+CRC: 485761859
+Hashes:
+  AssetFileHash:
+    serializedVersion: 2
+    Hash: de92062776e5e604221afdca756a5a8e
+  TypeTreeHash:
+    serializedVersion: 2
+    Hash: 6f91d0903f2838d9241f5f2ab5bf1a9f
+  IncrementalBuildHash:
+    serializedVersion: 2
+    Hash: 7b4fc328d16970890946a2be993b7a00
+HashAppended: 0
+ClassTypes:
+- Class: 48
+  Script: {instanceID: 0}
+- Class: 72
+  Script: {instanceID: 0}
+SerializeReferenceClassIdentifiers: []
+Assets:
+- Assets/PartReliefDiffuse.shader
+- Assets/HeightBake.compute
+- Assets/PartRelief.shader
+Dependencies: []

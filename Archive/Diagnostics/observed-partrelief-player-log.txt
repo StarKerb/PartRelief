@@ -1,0 +1,5 @@
+[LOG 23:31:45.813] :BEFORE[PARTRELIEF] pass
+[LOG 23:31:45.813] :FOR[PARTRELIEF] pass
+[LOG 23:31:45.813] :AFTER[PARTRELIEF] pass
+[PartRelief] 0.6.0 startup | runtime 6000.7.0f1 | Direct3D11 | C:/Games/KSP/KSP Stock/KSP_x64_Data/../GameData/PartRelief
+[PartRelief] Ready | Deferred PBR + RT materials | Direct3D11 | Unity 6000.7.0f1
